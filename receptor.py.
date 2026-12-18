@@ -1,0 +1,58 @@
+import io
+import os
+import threading
+from pynetdicom import AE, evt, AllStoragePresentationContexts
+from pynetdicom.sop_class import Verification
+
+AE_TITLE = "LAUDOSONLINE"
+PORT = 11112
+HOST = os.environ["DICOM_BIND_IP"]
+SENDER = os.environ["DICOM_SENDER_IP"]
+
+MAX_BYTES = 200_000_000
+received = []
+lock = threading.Lock()
+
+def handle_store(event):
+    if event.assoc.requestor.address != SENDER:
+        return 0xA700
+
+    ds = event.dataset
+    ds.file_meta = event.file_meta
+
+    if ds.get("PatientIdentityRemoved") != "YES":
+        return 0xC000
+
+    if ds.get("BurnedInAnnotation") != "NO":
+        return 0xC000
+
+    buffer = io.BytesIO()
+    ds.save_as(buffer, enforce_file_format=True)
+    data = buffer.getvalue()
+
+    with lock:
+        if sum(map(len, received)) + len(data) > MAX_BYTES:
+            return 0xA700
+        received.append(data)
+
+    print("Imagem DICOM de teste recebida.")
+    return 0x0000
+
+ae = AE(ae_title=AE_TITLE)
+ae.add_supported_context(Verification)
+
+for context in AllStoragePresentationContexts:
+    ae.add_supported_context(
+        context.abstract_syntax,
+        context.transfer_syntax
+    )
+
+print("Laudos Online 2.0 - Receptor DICOM")
+print("AE Title:", AE_TITLE)
+print("Porta:", PORT)
+
+ae.start_server(
+    (HOST, PORT),
+    block=True,
+    evt_handlers=[(evt.EVT_C_STORE, handle_store)]
+)
